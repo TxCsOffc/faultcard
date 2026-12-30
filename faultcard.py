@@ -269,6 +269,13 @@ def parse_asan(text, src):
 
     made = section(r"allocated by thread|previously allocated")
     card["_made"] = made
+    made_by = made
+    for i, ln in enumerate(lines):  # an allocator of one's own: `return malloc(n);` says little, its caller says more
+        if made and re.search(r"allocated by thread|previously allocated", ln):
+            own = [(fn, p, n) for fn, p, n in ((fn, src.find(f), n) for fn, f, n in frames(lines[i + 1:])) if p]
+            if len(own) > 1 and re.match(r"return\b", source_line(own[0][1], own[0][2])):
+                made_by = f"{made}, called from {at(own[1], src)}"
+            break
     freed = section(r"^freed by thread")
     what, need = [], None
 
@@ -280,7 +287,7 @@ def parse_asan(text, src):
     name = extent = gap = side = place = None
     if heap:
         gap, side, extent = int(heap[1]), heap[2], int(heap[3])
-        name, place = "the block", made and f"allocated at {made}"
+        name, place = "the block", made and f"allocated at {made_by}"
     elif glob:
         gap, side, name, extent = int(glob[1]), glob[2], glob[3], int(glob[5])
         gf = re.match(r"(.*?):(\d+)", glob[4])
@@ -305,7 +312,7 @@ def parse_asan(text, src):
         if freed:
             what.append(f"already freed at {freed}")
         if made:
-            what.append(f"allocated at {made}")
+            what.append(f"allocated at {made_by}")
     elif kind == "bad-free":
         card["title"] = title
         if quoted and side == "inside of":
@@ -1561,6 +1568,10 @@ def script_card(d, src):
                 card["fix"] = f"`{lm[0]}` goes one too far: use `{lm[1]} < {lm[2]}`" if lm and lm[1] == arr[2] else "keep the index below the length"
             elif e:
                 card["fix"] = f"{e[1]} has no value here: find why, or check it before this line"
+    elif kind == "TypeError" and any(re.search(rf"(?<![\w.]){re.escape(k)}\b", code) for k in d.get("none", [])):
+        k = next(k for k in d["none"] if re.search(rf"(?<![\w.]){re.escape(k)}\b", code))
+        word = "None" if p and p.suffix == ".py" else vals.get(k, "undefined")
+        card["fix"] = f"{k} is {word}: find why it was not set, or check it before this line"
     elif kind == "AttributeError":
         m = re.search(r"has no attribute '(\w+)'", msg)
         import difflib

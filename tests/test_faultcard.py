@@ -166,6 +166,15 @@ class OtherLanguages(unittest.TestCase):
         code, f = self.run_text("a.py", "class U:\n    def __init__(self): self.mail = None\ndef send(u):\n    return u.mail.lower()\nsend(U())\n")
         self.assertTrue(f[0]["fix"].startswith("u.mail is None"))
 
+    def test_python_none_in_a_call(self):
+        code, f = self.run_text("a.py", "def text(val):\n    return ' '.join(val)\ntext(None)\n")
+        self.assertTrue(f[0]["fix"].startswith("val is None"))
+
+    def test_c_names_the_caller_of_an_allocator(self):
+        text = "#include <stdlib.h>\nvoid *get(size_t n) {\n  return malloc(n);\n}\nint main(void) {\n  char *p = get(8);\n  p[8] = 1;\n  free(p);\n  return 0;\n}\n"
+        code, f = self.run_text("a.c", text)
+        self.assertIn("allocated at a.c:3, called from a.c:6", f[0]["what"])
+
     def test_python_clean_and_exit_code(self):
         self.assertEqual(self.run_text("a.py", "print(1)\n"), (0, []))
 
