@@ -142,6 +142,22 @@ Python was measured with [QuixBugs](https://github.com/jkoppel/QuixBugs), small 
 
 The last row is normal: a program often stops far from its mistake. JavaScript and Swift only have the tests in this repository, no measurement on known bugs. QuixBugs was also used while writing this part, so expect less on code it has not seen. To repeat it: `python3 bench/quixbugs.py QuixBugs`.
 
+### Does it save an agent money?
+
+Not that we could show. Claude Sonnet 5.6 repaired bugs planted in real files (stb, miniz, js-yaml, Python's library) and answered questions about long logs, with and without this tool, three times each. A program checked every answer.
+
+| Unseen tasks, both sides at the same time | Without | With |
+|---|---|---|
+| C, damaged memory (2 tasks): characters read | 20,500 | 10,300 |
+| C, damaged memory: cost per task | $0.081 | $0.075 |
+| JavaScript, wrong result: cost | $0.051 | $0.063 |
+| Question about a log: cost | $0.060 | $0.137 |
+| Solved | 12 of 12 | 11 of 12 |
+
+The agent read half as much in the C tasks, but every extra step is paid for too. In the log task `brief` had left out the line that mattered. That is corrected since, but not measured again. An earlier round with eight tasks and longer instructions cost 10 % more with the tool, which is within chance. Twelve runs a side are few: take this as "no large saving", not as exact numbers.
+
+So use it for what it finds: memory faults that a normal run does not show, and inputs that break a rule.
+
 ## What it does not do
 
 - "ok" means this run with this input had no fault. It is not a proof.

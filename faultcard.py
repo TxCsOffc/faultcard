@@ -1326,7 +1326,7 @@ def cmd_show(path, wanted, numbers):
     return code
 
 
-ALERT = re.compile(r"\b(error|errors|fail|failed|failure|fatal|panic|panicked|exception|assert\w*|traceback|undefined|denied|refused|abort\w*|segfault|cannot|warning)\b", re.I)
+ALERT = re.compile(r"\b(error|errors|fail|failed|failure|fatal|panic|panicked|exception|assert\w*|traceback|undefined|denied|refused|abort\w*|segfault|cannot|warn|warning|froze|freeze|frozen|hang|hung|timeout|exceeded)\b", re.I)
 CALM = re.compile(r"\b(0|no) (errors?|warnings?|fail\w*)\b", re.I)
 
 
@@ -1352,7 +1352,8 @@ def squeeze(text, keep):
         loud = [i for i, r in enumerate(rows) if ALERT.search(r[1]) and not CALM.search(r[1])]
         tail = [i for i, r in enumerate(rows) if r[0] >= lines.__len__() - 8] or list(range(len(rows) - 8, len(rows)))
         pick = set(range(min(5, keep))) | set(tail[-8:])
-        for i in loud[:keep] + list(range(len(rows) - 1, -1, -1)):
+        rare = sorted(loud, key=lambda i: (rows[i][2], -i))  # what came once says more than what came often, the end more than the start
+        for i in rare + list(range(len(rows) - 1, -1, -1)):
             if len(pick) >= keep:
                 break
             pick.add(i)

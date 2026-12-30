@@ -1,6 +1,6 @@
 ---
 name: faultcard
-description: Read less and find faults faster. Before reading a source file of more than about 200 lines, use its map and show commands. For long command output or logs, use brief. After writing or changing C, C++, Objective-C, Swift, Python, JavaScript or TypeScript, or when such a program crashes, hangs or gives wrong results, use run or test, which print one short card with the line, the values and the likely repair.
+description: "Commands, use them directly without loading this skill: `python3 faultcard.py run FILES [-- ARGS]` builds C, C++, Objective-C or Swift with checks (also runs .py, .js, .ts) and prints the faulty line, values and cause: for crashes, damaged memory, and once after changing C or C++. `python3 faultcard.py map FILE` lists the functions of a big file with line numbers, `python3 faultcard.py show FILE NAME...` prints only those. `python3 faultcard.py brief -- COMMAND` shortens long output when you do not know what to look for; for a question about a log use grep instead. Skip it when the error message already names the line or grep finds the place. Load the skill only to write `//@` rules that find wrong results, for your own build system, or for shaders."
 ---
 
 # faultcard

@@ -234,6 +234,11 @@ class LessToRead(unittest.TestCase):
         code, text = self.out("show", p, "twic", "oter")
         self.assertIn("close: other", text)
 
+    def test_brief_prefers_what_came_once_near_the_end(self):
+        log = "".join(f"WARN slow part{chr(97 + i % 26)}{chr(97 + i // 26)} again\n" * 3 for i in range(200)) + "WARN freeze: frame 1939 took 15750 ms\n"
+        log += "".join(f"INFO closing {chr(97 + i % 26)}{chr(97 + i // 26)}\n" for i in range(100))
+        self.assertIn("frame 1939 took", self.out("brief", stdin=log)[1])
+
     def test_brief_keeps_the_error_and_the_exit_code(self):
         code, text = self.out("brief", "--", sys.executable, "-c", "import sys\nfor i in range(3000): print('step', i, 'of 3000')\nprint('ERROR: disk full')\nfor i in range(500): print('word' + chr(97 + i % 26) * (i % 40), 'x')\nsys.exit(3)")
         self.assertEqual(code, 3)
