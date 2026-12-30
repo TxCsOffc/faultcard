@@ -1,11 +1,23 @@
 ---
 name: faultcard
-description: Check C, C++ or Objective-C code after writing or changing it, or find why a C/C++ program crashes, gives wrong numbers or reads bad memory. Prints one short card per fault with the line, the values at that moment, and the likely repair.
+description: Read less and find faults faster. Before reading a source file of more than about 200 lines, use its map and show commands. For long command output or logs, use brief. After writing or changing C, C++, Objective-C, Swift, Python, JavaScript or TypeScript, or when such a program crashes, hangs or gives wrong results, use run or test, which print one short card with the line, the values and the likely repair.
 ---
 
 # faultcard
 
-Needs clang and Python 3.9 or newer. One file, no packages. Tested on macOS only.
+Needs Python 3.9 or newer and clang, swiftc or node for their languages. One file, no packages. Tested on macOS only.
+
+## Before reading
+
+- `python3 faultcard.py map FILE` lists what is in it with line numbers. `map DIR -k NAME` finds a definition by name.
+- `python3 faultcard.py show FILE NAME [NAME...]` prints only those functions, or lines such as `120-160`.
+- `python3 faultcard.py brief -- COMMAND` for builds, tests and other long output. The exit code is the command's. It names a file with the full log: search there with grep if something is missing. `brief < app.log` for an existing log.
+
+If you already know the text you look for, plain grep is shorter still.
+
+## Python, JavaScript, TypeScript, Swift
+
+`python3 faultcard.py run app.py [-- ARGS]`, the same for `.js`, `.mjs`, `.ts`, `.swift`. Python uses `python3` from the PATH, or the one in `PYTHON`. Rules work as below, with `#@` in Python. The types come from hints, `@param {number[]} xs` or TypeScript. `test` calls the function thousands of times: only for functions without side effects.
 
 ## After writing or changing C or C++
 

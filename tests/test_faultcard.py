@@ -1,9 +1,10 @@
-import json, os, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EX = ROOT / "examples"
+TOOL = ROOT / "faultcard.py"
 
 
 def fc(*args, stdin=None):
@@ -146,6 +147,93 @@ class Shaders(unittest.TestCase):
     def test_shader_arithmetic_on_the_cpu(self):
         code, out = fc("test", EX / "light.metal", "--fresh")
         self.assertEqual([(f["kind"], f["input"]) for f in out["faults"]], [("integer-overflow", "tile_of(x=65535)")])
+
+
+class OtherLanguages(unittest.TestCase):
+    def run_text(self, name, text, *cmd):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, name)
+            p.write_text(text)
+            code, out = fc(cmd[0] if cmd else "run", p, *cmd[1:])
+        return code, out["faults"]
+
+    def test_python_index(self):
+        code, f = self.run_text("a.py", "def total(a):\n    s = 0\n    for i in range(len(a) + 1):\n        s += a[i]\n    return s\ntotal([4, 16, 8])\n")
+        self.assertEqual((code, f[0]["what"]), (1, "index is 3; a has 3 items, so 0..2 is valid"))
+        self.assertIn("one too far", f[0]["fix"])
+
+    def test_python_none_in_a_field(self):
+        code, f = self.run_text("a.py", "class U:\n    def __init__(self): self.mail = None\ndef send(u):\n    return u.mail.lower()\nsend(U())\n")
+        self.assertTrue(f[0]["fix"].startswith("u.mail is None"))
+
+    def test_python_clean_and_exit_code(self):
+        self.assertEqual(self.run_text("a.py", "print(1)\n"), (0, []))
+
+    def test_python_contract(self):
+        text = "#@ requires all(0 <= x < k for x in xs)\n#@ ensures result < k\ndef top(xs: list[int], k: int) -> int:\n    return max(xs) + 1 if xs else k - 1\n"
+        code, f = self.run_text("a.py", text, "test", "--fresh")
+        self.assertEqual(f[0]["input"], "top(xs=[0], k=1)")
+
+    def test_python_hang(self):
+        code, f = self.run_text("a.py", "#@ requires n >= 0\ndef f(n: int) -> int:\n    while n != 1:\n        n //= 2\n    return n\n", "test", "--fresh")
+        self.assertEqual((f[0]["kind"], f[0]["input"]), ("Timeout", "f(n=0)"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_javascript(self):
+        code, f = self.run_text("a.js", "function t(a) {\n  let s = 0;\n  for (let i = 0; i <= a.length; i++) {\n    s += a[i].price;\n  }\n  return s;\n}\nt([{ price: 4 }]);\n")
+        self.assertEqual(f[0]["fix"], "`i <= a.length` goes one too far: use `i < a.length`")
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_javascript_silent_nan(self):
+        text = "//@ requires xs.length >= 0\n/** @param {number[]} xs */\nfunction average(xs) {\n  return xs.reduce((a, b) => a + b, 0) / xs.length;\n}\n"
+        code, f = self.run_text("a.js", text, "test", "--fresh")
+        self.assertEqual((f[0]["kind"], f[0]["input"]), ("silent-nan", "average(xs=[])"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs Swift")
+    def test_swift(self):
+        code, f = self.run_text("a.swift", "func total(_ a: [Int]) -> Int {\n    var s = 0\n    for i in 0...a.count {\n        s += a[i]\n    }\n    return s\n}\nprint(total([4, 16, 8]))\n")
+        self.assertEqual((f[0]["where"], f[0]["title"]), ("a.swift:4", "index out of range"))
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs Swift")
+    def test_swift_contract(self):
+        code, f = self.run_text("a.swift", "//@ requires hp >= 0 && hp <= 100\n//@ ensures result >= 0\nfunc hit(_ hp: Int, by: Int) -> Int {\n    return hp - by\n}\n", "test", "--fresh")
+        self.assertEqual(f[0]["input"], "hit(hp=0, by=1)")
+
+
+class LessToRead(unittest.TestCase):
+    def out(self, *a, stdin=""):
+        r = subprocess.run([sys.executable, str(TOOL), *map(str, a)], capture_output=True, text=True, input=stdin)
+        return r.returncode, r.stdout
+
+    def file(self, name, text):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        Path(d, name).write_text(text)
+        return Path(d, name)
+
+    def test_map_is_not_fooled(self):
+        js = self.file("a.js", "const a = '}';\nasync function api(path, opt = {}) {\n  return `x${path}}`; // }\n}\nclass K {\n  go() { return /[}]/; }\n}\n")
+        self.assertIn(" 2-4 async function api(path, opt = {})", self.out("map", js)[1])
+        self.assertIn("6-6 go()", self.out("map", js)[1])
+        c = self.file("a.c", "#ifdef A\nint f(int x) {\n#else\nint f(long x) {\n#endif\n  return '{';\n}\nstatic int g(void)\n{\n  return 1;\n}\n")
+        self.assertIn(" 2-7 int f(int x)", self.out("map", c)[1])
+        self.assertIn(" 8-11 int g(void)", self.out("map", c)[1])
+
+    def test_show(self):
+        p = self.file("a.py", "import os\n\n# doubles it\ndef twice(x):\n    return x * 2\n\ndef other():\n    pass\n")
+        self.assertEqual(self.out("show", p, "twice")[1].split("\n", 1)[1], "3\t# doubles it\n4\tdef twice(x):\n5\t    return x * 2\n")
+        code, text = self.out("show", p, "twic", "oter")
+        self.assertIn("close: other", text)
+
+    def test_brief_keeps_the_error_and_the_exit_code(self):
+        code, text = self.out("brief", "--", sys.executable, "-c", "import sys\nfor i in range(3000): print('step', i, 'of 3000')\nprint('ERROR: disk full')\nfor i in range(500): print('word' + chr(97 + i % 26) * (i % 40), 'x')\nsys.exit(3)")
+        self.assertEqual(code, 3)
+        self.assertIn("ERROR: disk full", text)
+        self.assertIn("[x3000]", text)
+        self.assertLess(len(text), 4000)
+        full = re.search(r"(/\S+\.log)", text)[1]
+        self.assertEqual(Path(full).read_text().count("step"), 3000)
+        Path(full).unlink()
 
 
 class Reading(unittest.TestCase):

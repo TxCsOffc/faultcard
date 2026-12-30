@@ -1,8 +1,8 @@
 # faultcard
 
-Runs C, C++ and Objective-C with the checks clang already has, and prints one short card per fault: the line, the values at that moment, and the likely repair. Made for coding agents, which otherwise read pages of sanitizer output.
+Runs a program and prints one short card per fault: the line, the values at that moment, and the likely repair. For C, C++, Objective-C, Swift, Python, JavaScript and TypeScript. It also shows a coding agent the part of a file or log it needs instead of all of it.
 
-One Python file, no packages. Needs clang and Python 3.9 or newer. **Tested on macOS on Apple silicon only.**
+One Python file, no packages. Needs Python 3.9 or newer and the language's own tool: clang, swiftc or node. **Tested on macOS on Apple silicon only.**
 
 ```c
 int sum_wrong(int *a, int n) {
@@ -47,6 +47,26 @@ examples/health.c:3 in heal: breaks its promise: *player >= 0 && *player <= 100
 
 `result` is the returned value and `old(x)` a value from before the call. It works for whole numbers and pointers to them. An unchanged file that passed is not run again. The idea of contracts comes from [Rattle](https://github.com/anthropics/rattle), which proves them. faultcard only tries inputs. Short replies, small failing inputs and reused results are ideas from [Blood](https://github.com/anomalyco/blood).
 
+In Python the mark is `#@` and the types come from the hints. In JavaScript they come from `@param {number[]} xs`, in TypeScript from the types. JavaScript returns `NaN` or `undefined` where other languages stop, so `test` reports those too:
+
+```text
+average.js:3 in average: returns NaN without an error
+  what   gave NaN
+  input  average(xs=[])
+```
+
+An error you mean to throw is written `//@ raises RangeError`.
+
+## Reading less
+
+```text
+$ faultcard map src/panel.js            names and line numbers: 2.5 KB for a file of 55 KB
+$ faultcard show src/panel.js login     only that function, with its comments
+$ faultcard brief -- make test          repeats folded, errors kept, the full log in a file
+```
+
+`map` reads C, C++, Objective-C, Java, shaders, Rust, Swift, JavaScript, TypeScript and Python. On 1,069 files of real projects it had 21,019 of the 21,120 functions that a plain search for definitions finds. Most of the rest are written by macros or sit inside another function.
+
 ## Shaders on macOS
 
 `run` and `exec` also turn on Metal's shader checks, so a shader that leaves its buffer gets a card too:
@@ -78,10 +98,14 @@ This works for functions of whole numbers and lists of them, not for textures, v
 | `run FILES [-- ARGS]` | build with checks, run, print a card |
 | `run --deep` | also look for leaks and memory that was never set. Starts the program several more times |
 | `run --strict` | also stop when storing a number changes it |
+| `run app.py`, `.js`, `.mjs`, `.ts`, `.swift` | the same for one program in these languages |
 | `run --guess` | also print what clang suspects but did not see happen. Often wrong |
 | `test FILE [-f NAME]` | try functions with `//@` rules |
 | `flags`, `exec -- ./program` | use your own build system |
 | `read < report.txt` | turn an existing sanitizer report into a card |
+| `map FILE or DIR [-k NAME]` | what is in the code, with line numbers |
+| `show FILE NAME...` | only these functions, or lines such as `10-40` |
+| `brief -- COMMAND` | run a command and print its output short. Keeps its exit code |
 
 `--json` prints one object. Exit code: 0 nothing found, 1 a fault, 2 it could not be checked.
 
@@ -107,13 +131,26 @@ git clone --depth 1 https://github.com/arichardson/juliet-test-suite-c
 python3 bench/juliet.py juliet-test-suite-c --set test --skip 14 -n 14
 ```
 
+Python was measured with [QuixBugs](https://github.com/jkoppel/QuixBugs), small programs with one bug each and a repaired version:
+
+| | |
+|---|---|
+| faulty input found from types and the rule "same result as the repaired version", without any test | 25 of 28 |
+| false alarm on the repaired versions | 0 |
+| programs that crash or hang on their own tests | 8 |
+| of these, card on the line that must change | 3 of 8 |
+
+The last row is normal: a program often stops far from its mistake. JavaScript and Swift only have the tests in this repository, no measurement on known bugs. QuixBugs was also used while writing this part, so expect less on code it has not seen. To repeat it: `python3 bench/quixbugs.py QuixBugs`.
+
 ## What it does not do
 
 - "ok" means this run with this input had no fault. It is not a proof.
-- The faults are found by clang's AddressSanitizer and UndefinedBehaviorSanitizer. faultcard chooses the flags, adds values from the debugger, watches wide-string functions and explains.
+- In C, C++ and Objective-C the faults are found by clang's AddressSanitizer and UndefinedBehaviorSanitizer. faultcard chooses the flags, adds values from the debugger, watches wide-string functions and explains. Swift and JavaScript stop by themselves, and faultcard asks their debugger for the values.
 - Memory misused inside a library that was built without the checks can be missed.
 - Unsigned numbers may wrap around in C, so that is not reported.
 - It does not see races between threads. On the GPU it sees wrong memory use through Metal on macOS, but not missing barriers, NaN or wrong colors. A program that does its own GPU addressing may not start under Metal's checks.
+- `brief` leaves lines out. It says how many and where the full log is.
+- In a browser or a server that keeps running, use the tools made for that. `run` is for programs that end.
 - The suggested repair is a hint. Read the code before you follow it.
 
 ## Tests
