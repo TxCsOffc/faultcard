@@ -35,6 +35,10 @@ void heal(int *health) {
 
 `CFLAGS="$(python3 faultcard.py flags)"`, build, then `python3 faultcard.py exec -- ./program ARGS`. For a report from CI: `python3 faultcard.py read < report.txt`.
 
+## Shaders (macOS)
+
+`run` and `exec` turn on Metal's shader checks by themselves. For arithmetic, put rules on the whole-number functions of a `.metal` file and use `test`: they run on the CPU.
+
 ## What it cannot say
 
-"ok" means this run, with this input, had no fault. It is not a proof. It does not see GPU code, wrong results that break no rule, or races between threads.
+"ok" means this run, with this input, had no fault. It is not a proof. It does not see missing GPU barriers, NaN in shaders, wrong results that break no rule, or races between threads.

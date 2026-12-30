@@ -119,6 +119,35 @@ class Contracts(unittest.TestCase):
             self.assertEqual(fc("test", f)[0], 1)
 
 
+METAL_REPORT = """=================================================================
+Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset 20, executing compute function: "sum_wrong"
+MTLBuffer: pcs, length:20,  gpuAddress: 0x110000088300, resident:Read Write
+
+GPU stack trace:
+	* frame #0: sum_wrong() - /program_source:6:14
+
+"""
+
+
+class Shaders(unittest.TestCase):
+    def test_report(self):
+        fault = fc("read", stdin=METAL_REPORT)[1]["faults"][0]
+        self.assertEqual((fault["kind"], fault["where"]), ("gpu-buffer-overflow", "shader source:6"))
+        self.assertIn("'pcs'", fault["title"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs Metal")
+    def test_on_the_gpu(self):
+        flags = ("--cflags", "-fobjc-arc -framework Foundation -framework Metal")
+        code, out = fc("run", EX / "gpu.m", *flags, "--", "forever_far")
+        if out.get("note") or code == 2:
+            self.skipTest("no GPU here")
+        self.assertIn("writes past the end of 'out'", out["faults"][0]["title"])
+
+    def test_shader_arithmetic_on_the_cpu(self):
+        code, out = fc("test", EX / "light.metal", "--fresh")
+        self.assertEqual([(f["kind"], f["input"]) for f in out["faults"]], [("integer-overflow", "tile_of(x=65535)")])
+
+
 class Reading(unittest.TestCase):
     def test_report_from_elsewhere(self):
         report = "/src/a.c:7:9: runtime error: division by zero\n"

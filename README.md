@@ -47,6 +47,30 @@ examples/health.c:3 in heal: breaks its promise: *player >= 0 && *player <= 100
 
 `result` is the returned value and `old(x)` a value from before the call. It works for whole numbers and pointers to them. An unchanged file that passed is not run again. The idea of contracts comes from [Rattle](https://github.com/anthropics/rattle), which proves them. faultcard only tries inputs. Short replies, small failing inputs and reused results are ideas from [Blood](https://github.com/anomalyco/blood).
 
+## Shaders on macOS
+
+`run` and `exec` also turn on Metal's shader checks, so a shader that leaves its buffer gets a card too:
+
+```text
+$ python3 faultcard.py run examples/gpu.m --cflags "-fobjc-arc -framework Foundation -framework Metal" -- sum_wrong
+shader source:6 in sum_wrong: shader reads past the end of 'pcs'
+  what   at byte 20; the buffer has 20 bytes, so 0..19 is valid
+  fix    keep the index below the number of elements, or make the buffer larger
+```
+
+Metal does not report wrong arithmetic. For that, put `//@` rules on functions in a `.metal` file and use `test`. They are compiled for the CPU, where an overflow is seen:
+
+```text
+$ python3 faultcard.py test examples/light.metal
+examples/light.metal:7 in tile_of: number does not fit its type
+  code   return (x * 65537 >> 4) & 15;
+  what   65535 * 65537 does not fit in int
+  values x=65535
+  input  tile_of(x=65535)
+```
+
+This works for functions of whole numbers and lists of them, not for textures, vectors or `float`.
+
 ## Commands
 
 | Command | What it does |
@@ -89,7 +113,7 @@ python3 bench/juliet.py juliet-test-suite-c --set test --skip 14 -n 14
 - The faults are found by clang's AddressSanitizer and UndefinedBehaviorSanitizer. faultcard chooses the flags, adds values from the debugger, watches wide-string functions and explains.
 - Memory misused inside a library that was built without the checks can be missed.
 - Unsigned numbers may wrap around in C, so that is not reported.
-- It does not see GPU code or races between threads.
+- It does not see races between threads. On the GPU it sees wrong memory use through Metal on macOS, but not missing barriers, NaN or wrong colors. A program that does its own GPU addressing may not start under Metal's checks.
 - The suggested repair is a hint. Read the code before you follow it.
 
 ## Tests

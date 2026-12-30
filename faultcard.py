@@ -31,7 +31,7 @@ SANITIZE = ["-g", "-O0", "-fno-omit-frame-pointer", "-fsanitize=address,undefine
             "-fno-sanitize-recover=all"]
 HARDEN_CXX = ["-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG"]
 WARN = ["-Wall", "-Wextra", "-Wconditional-uninitialized", "-Wno-unused", "-Wno-unused-parameter"]
-CXX_EXT = {".cc", ".cpp", ".cxx", ".mm"}
+CXX_EXT = {".cc", ".cpp", ".cxx", ".mm", ".metal"}
 
 # What each kind of fault means, and where its repair usually is.
 KINDS = {
@@ -88,6 +88,21 @@ FC_FN int fc_swprintf(wchar_t *d, size_t n, const wchar_t *f, ...) {
 #define wcsncpy fc_wcsncpy
 #define wcscat fc_wcscat
 #define wcsncat fc_wcsncat
+"""
+# Lets the CPU compile the plain functions of a Metal shader, so that their arithmetic is checked too.
+METAL_ON_CPU = r"""
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+namespace metal { using namespace std; template <class T> T select(T a, T b, bool c) { return c ? b : a; }
+template <class T> T saturate(T x) { return x < 0 ? T(0) : x > 1 ? T(1) : x; } }
+using uint = unsigned int; using ushort = unsigned short; using uchar = unsigned char; using ulong = unsigned long;
+#define kernel
+#define device
+#define constant const
+#define thread
+#define threadgroup
 """
 STRICT = ["-fsanitize=implicit-signed-integer-truncation,implicit-unsigned-integer-truncation"]
 FILL = {"0xbebebebebebebebe", "-1094795586", "-16706", "'\\xbe'", "3200171710", "-4702111234474983746"}  # ASan fills malloc with 0xbe
@@ -386,6 +401,39 @@ def parse_ubsan(text, src):
     return card
 
 
+def parse_metal(text, src):
+    """Reports of Metal's own checks: a shader that leaves its buffer, or a wrong call to Metal."""
+    out = []
+    for block in re.split(r"(?=Invalid Metal usage: )", text)[1:]:
+        m = re.match(r"Invalid Metal usage: (.+?)(?:, executing (\w+) function: \"(.*?)\")?\s*$", block, re.M)
+        fr = re.search(r"frame #0: (.+?)(?:\(\))? - (.+?):(\d+)(?::\d+)?\s*$", block, re.M)
+        buf = re.search(r"^MTLBuffer: (.+?), length:(\d+)", block, re.M)
+        off = re.search(r"at offset (\d+)", m[1]) if m else None
+        if not m:
+            continue
+        card = Card(kind="gpu", title=m[1], function=(fr and fr[1]) or m[3])
+        if fr:
+            p = src.find(fr[2])
+            card["where"] = f"{src.show(p) if p else 'shader source'}:{fr[3]}"
+            card["code"] = source_line(p, int(fr[3])) if p else None
+        if buf and off and re.search(r"Invalid (load|store)", m[1]):
+            name = "a buffer without a label" if "null" in buf[1] else f"'{buf[1]}'"
+            n, o = int(buf[2]), int(off[1])
+            card.update(kind="gpu-buffer-overflow", title=f"shader {'reads' if 'load' in m[1] else 'writes'} past the end of {name}",
+                        what=f"at byte {o}; the buffer has {plural(n)}, so 0..{n - 1} is valid",
+                        fix="keep the index below the number of elements, or make the buffer larger")
+        if (card.get("where"), card["title"]) not in [(c.get("where"), c["title"]) for c in out]:
+            out.append(card)
+    if not out:
+        m = re.search(r"^(?:.*?: )?(.*?):?\d*: failed assertion [`'](.+?)'?$", text, re.M | re.S) if "failed assertion" in text else None
+        if m:
+            return Card(kind="gpu-api", title="wrong call to Metal", what=" ".join(m[2].split())[:300], fix="change this call; Metal's message names the rule")
+        return None
+    if len(out) > 1:
+        out[0]["what"] = (out[0].get("what") or "") + f"; {plural(len(out) - 1, 'more shader fault')}"
+    return out[0]
+
+
 def parse_other(text, src, code):
     m = re.search(r"^(.+?):(\d+): libc\+\+ Hardening assertion (.+?) failed: (.+)$", text, re.M)
     if m:
@@ -629,7 +677,8 @@ def analyze(files, extra, src, leaks=False):
 
 
 def run_env():
-    return {"ASAN_OPTIONS": "abort_on_error=0:detect_stack_use_after_return=1:strict_string_checks=1:color=never"
+    return {"MTL_DEBUG_LAYER": "1", "MTL_SHADER_VALIDATION": "1", "MTL_SHADER_VALIDATION_REPORT_TO_STDERR": "1",  # GPU code on macOS
+            "ASAN_OPTIONS": "abort_on_error=0:detect_stack_use_after_return=1:strict_string_checks=1:color=never"
                             ":alloc_dealloc_mismatch=1:allocator_may_return_null=0",
             "UBSAN_OPTIONS": "print_stacktrace=0:color=never", "MallocNanoZone": "0"}
 
@@ -645,8 +694,8 @@ def execute(cmd, src, stdin="", timeout=20, want_values=True):
         die(f"cannot start {cmd[0]}: {e.strerror}")
     raw = r.stderr
     execute.code = r.returncode
-    card = parse_asan(raw, src) or parse_ubsan(raw, src) or parse_other(raw, src, r.returncode)
-    if card and want_values:
+    card = parse_asan(raw, src) or parse_ubsan(raw, src) or parse_metal(raw, src) or parse_other(raw, src, r.returncode)
+    if card and want_values and not card["kind"].startswith("gpu"):
         env["ASAN_OPTIONS"] = env["ASAN_OPTIONS"].replace("abort_on_error=0", "abort_on_error=1")
         add_values(card, values(cmd, src, stdin, env, max(30, timeout)), src)
     if card:
@@ -726,6 +775,7 @@ INTS = {
     "char": (-128, 127), "signed char": (-128, 127), "unsigned char": (0, 255), "bool": (0, 1), "_Bool": (0, 1),
     "long": (-2**63, 2**63 - 1), "long long": (-2**63, 2**63 - 1), "unsigned long": (0, 2**64 - 1),
     "unsigned long long": (0, 2**64 - 1), "size_t": (0, 2**64 - 1), "ssize_t": (-2**63, 2**63 - 1),
+    "uint": (0, 4294967295), "ushort": (0, 65535), "uchar": (0, 255), "ulong": (0, 2**64 - 1),
     "int8_t": (-128, 127), "uint8_t": (0, 255), "int16_t": (-32768, 32767), "uint16_t": (0, 65535),
     "int32_t": (-2147483648, 2147483647), "uint32_t": (0, 4294967295),
     "int64_t": (-2**63, 2**63 - 1), "uint64_t": (0, 2**64 - 1),
@@ -738,8 +788,11 @@ def split_args(s):
 
 
 def parse_contracts(path):
-    text = Path(path).read_text(errors="replace")
+    path = Path(path)
+    text = path.read_text(errors="replace")
     out = []
+    if path.suffix == ".metal":
+        text = re.sub(r"\[\[.*?\]\]", "", text)
     for m in CONTRACT.finditer(text):
         req, ens, size = [], [], {}
         for ln in m[1].splitlines():
@@ -754,8 +807,8 @@ def parse_contracts(path):
                 die(f"{path}: cannot read contract '{ln.strip()}' (use requires, ensures or size)")
         params = []
         for a in split_args(m[4]):
-            am = re.match(r"^(.*?)(\**)\s*(\w+)\s*(\[\d*\])?$", a.replace(" *", "*").replace("* ", "*"))
-            base = re.sub(r"\b(const|static|restrict|register)\b", "", am[1]).strip() if am else None
+            am = re.match(r"^(.*?)(\**)\s*(\w+)\s*(\[\d*\])?$", a.replace(" *", "*").replace("* ", "*").replace("&", " "))
+            base = re.sub(r"\b(const|static|restrict|register|device|constant|thread|threadgroup)\b", "", am[1]).strip() if am else None
             if not am or base not in INTS or len(am[2]) > 1:
                 params = None
                 die(f"{path}: {m[3]}: cannot make values for '{a}' (whole numbers and pointers to them only)")
@@ -768,7 +821,7 @@ def parse_contracts(path):
                 p["len"] = size.get(p["name"]) or (nxt["name"] if nxt and not nxt["ptr"] and LENGTH.search(nxt["name"]) else "1")
                 if not (p["len"].isdigit() or p["len"] in names):
                     die(f"{path}: {m[3]}: size of {p['name']} must be a number or a parameter")
-        ret = re.sub(r"\b(const|static|inline|extern)\b", "", m[2]).strip()
+        ret = re.sub(r"\b(const|static|inline|extern|kernel)\b", "", m[2]).strip()
         out.append({"name": m[3], "ret": ret, "params": params, "requires": req, "ensures": ens, "line": line,
                     "body": m[0]})
     return out
@@ -796,7 +849,8 @@ def literal(v, t):
 def harness(path, c):
     """A C program that calls one function with many inputs, smallest first, and stops at the first that fails."""
     P, lens = c["params"], {p["len"] for p in c["params"] if p["ptr"]}
-    out = ["#define main faultcard_user_main", f'#include "{path}"', "#undef main", "#include <stdio.h>",
+    out = ["#define main faultcard_user_main"] + ([METAL_ON_CPU] if Path(path).suffix == ".metal" else [])
+    out += [ f'#include "{path}"', "#undef main", "#include <stdio.h>",
            "#include <stdlib.h>", "#include <string.h>",
            "#ifdef __cplusplus", 'extern "C"', "#endif", "void __sanitizer_set_death_callback(void (*)(void));",
            "static char fc_case[4096];", "static unsigned long long fc_seed = 88172645463325252ULL;",
@@ -891,6 +945,9 @@ def test_file(path, extra, only, timeout, want_values):
         with tempfile.TemporaryDirectory() as d:
             h = Path(d, "faultcard_harness" + (".cpp" if path.suffix in CXX_EXT else ".c"))
             h.write_text(harness(path, c))
+            if path.suffix == ".metal":
+                Path(d, "metal_stdlib").write_text("")
+                extra = [f"-I{d}", "-Wno-pragma-once-outside-header", *extra]
             exe = Path(d, "t")
             b = build([h], [f"-I{path.parent}", *extra], exe, warn=False)
             if b.returncode:
@@ -939,7 +996,7 @@ def test_file(path, extra, only, timeout, want_values):
 def emit(cards, note, as_json, limit=5):
     clean = [Card({k: v for k, v in c.items() if not k.startswith("_") and v}) for c in cards]
     if as_json:
-        print(json.dumps({"ok": not clean, "note": note, "faults": clean}, ensure_ascii=False))
+        print(json.dumps({"ok": not clean, "note": "" if clean else note, "faults": clean}, ensure_ascii=False))
         return
     for c in clean[:limit]:
         print(c.text())
@@ -1008,7 +1065,7 @@ def main(argv=None):
     if a.cmd == "read":
         text = sys.stdin.read()
         src = Sources()
-        card = parse_asan(text, src) or parse_ubsan(text, src) or parse_other(text, src, None)
+        card = parse_asan(text, src) or parse_ubsan(text, src) or parse_metal(text, src) or parse_other(text, src, None)
         if not card:
             die("no sanitizer report in the input")
         sharpen(card)
@@ -1030,6 +1087,8 @@ def main(argv=None):
     for f in files:
         if not f.is_file():
             die(f"no such file: {f}")
+        if f.suffix == ".metal" and a.cmd == "run":
+            die("a shader cannot run by itself: use `test` for its functions, or `run` the program that starts it")
     extra = [f"-{k}{v}" for k in "IDLl" for v in getattr(a, "opt_" + k)] + shlex.split(a.cflags)
 
     if a.cmd == "test":
